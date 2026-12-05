@@ -723,12 +723,15 @@ class SmokeDissipationSystem {
 
 const smokeSystem = new SmokeDissipationSystem(560);
 
-const HAND_FINGER_PRESS_REACH = 1.30;
-const HAND_FINGER_REST_REACH = 1.28;
+// 拇指的 MCP 位于掌心前缘，前伸距离必须短于其余四指，否则指尖会悬在琴键上方。
+const HAND_FINGER_PRESS_REACH = { 1: 0.78, 2: 1.30, 3: 1.30, 4: 1.28, 5: 1.24 };
+const HAND_FINGER_REST_REACH = { 1: 0.73, 2: 1.28, 3: 1.28, 4: 1.26, 5: 1.22 };
 const HAND_MAX_FINGER_YAW = 0.50;
 const HAND_MAX_FINGER_LATERAL_REACH = 0.27;
 const HAND_LOOKAHEAD_SECONDS = 0.24;
 const HAND_MAX_WRIST_SPEED = 6.5;
+const HAND_HOVER_ABOVE_KEY = 0.055;
+const HAND_PRESS_DEPTH = 0.075;
 
 // ============================================================================
 // 9. 3D 关节级双手建模 & 解析式手指 IK（带琶音手腕顺滑滚奏引导）
@@ -773,7 +776,7 @@ class ArticulatedHand {
     this.wristRoll = 0;
     this.fingerTargets = {};
     for (let f = 1; f <= 5; f++) {
-      this.fingerTargets[f] = new THREE.Vector3(initX + FINGER_REST_X[handSide][f], 0.18, this.wristPos.z - HAND_FINGER_REST_REACH);
+      this.fingerTargets[f] = new THREE.Vector3(initX + FINGER_REST_X[handSide][f], 0.18, this.wristPos.z - HAND_FINGER_REST_REACH[f]);
     }
   }
 
@@ -1056,7 +1059,7 @@ class ArticulatedHand {
       const nxt = perFingerNext[f];
       let tx = this.wristPos.x + restMap[f];
       let ty = 0.16;
-      let tz = this.wristPos.z - HAND_FINGER_REST_REACH;
+      let tz = this.wristPos.z - HAND_FINGER_REST_REACH[f];
       let speed = 13;
 
       if (act) {
@@ -1064,23 +1067,23 @@ class ArticulatedHand {
         if (info) {
           const attackRatio = THREE.MathUtils.clamp((songTime - act.startTime) / 0.040, 0, 1);
           const releaseGap = Math.max(0, act.endTime - songTime);
-          const releaseLift = releaseGap < 0.035 ? (1 - releaseGap / 0.035) * 0.08 : 0;
+          const releaseLift = releaseGap < 0.035 ? (1 - releaseGap / 0.035) * 0.04 : 0;
           tx = info.x;
-          ty = info.strikeY - 0.075 * attackRatio + releaseLift;
-          tz = this.wristPos.z - HAND_FINGER_PRESS_REACH;
-          speed = 26;
+          ty = info.strikeY - HAND_PRESS_DEPTH * attackRatio + releaseLift;
+          tz = this.wristPos.z - HAND_FINGER_PRESS_REACH[f];
+          speed = 38;
         }
       } else if (nxt) {
         const info = KEY_LAYOUT.get(nxt.midi);
         if (info) {
           const dtNext = nxt.startTime - songTime;
           const prep = THREE.MathUtils.smoothstep(1 - dtNext / 0.34, 0, 1);
-          const hoverOffset = (f === 1 && dtNext < 0.24 && activeNotes.length > 0) ? 0.09 : 0.21;
-          const preDip = dtNext < 0.050 ? (1 - dtNext / 0.050) * 0.14 : 0;
+          const hoverOffset = (f === 1 && dtNext < 0.24 && activeNotes.length > 0) ? 0.025 : HAND_HOVER_ABOVE_KEY;
+          const preDip = dtNext < 0.090 ? (1 - dtNext / 0.090) * 0.105 : 0;
           tx = THREE.MathUtils.lerp(tx, info.x, prep);
-          ty = THREE.MathUtils.lerp(0.35, info.strikeY + hoverOffset - preDip, prep);
-          tz = THREE.MathUtils.lerp(tz, this.wristPos.z - HAND_FINGER_PRESS_REACH, prep);
-          speed = 18;
+          ty = THREE.MathUtils.lerp(ty, info.strikeY + hoverOffset - preDip, prep);
+          tz = THREE.MathUtils.lerp(tz, this.wristPos.z - HAND_FINGER_PRESS_REACH[f], prep);
+          speed = 20;
         }
       }
 
