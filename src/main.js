@@ -730,6 +730,7 @@ const HAND_MAX_FINGER_YAW = 0.50;
 const HAND_MAX_FINGER_LATERAL_REACH = 0.27;
 const HAND_LOOKAHEAD_SECONDS = 0.24;
 const HAND_MAX_WRIST_SPEED = 6.5;
+const HAND_SCREEN_DOWN_OFFSET = 0.13;
 const HAND_HOVER_ABOVE_KEY = 0.055;
 const HAND_PRESS_DEPTH = 0.075;
 
@@ -779,7 +780,7 @@ class ArticulatedHand {
     this.buildAllFingers();
 
     const initX = handSide === 'right' ? 0.6 : -1.8;
-    this.wristPos = new THREE.Vector3(initX, 0.54, 0.84);
+    this.wristPos = new THREE.Vector3(initX, 0.54, 0.84 + HAND_SCREEN_DOWN_OFFSET);
     this.wristRoll = 0;
     this.fingerTargets = {};
     for (let f = 1; f <= 5; f++) {
@@ -994,7 +995,7 @@ class ArticulatedHand {
     }
 
     let targetWristX = this.hand === 'right' ? 0.55 : -1.80;
-    let targetWristZ = 0.85;
+    let targetWristZ = 0.85 + HAND_SCREEN_DOWN_OFFSET;
     let wristBounceY = 0;
 
     if (activeNotes.length > 0) {
@@ -1028,7 +1029,7 @@ class ArticulatedHand {
       }
 
       targetWristX = totalW > 0 ? wxWeighted / totalW : targetWristX;
-      targetWristZ = hasBlack ? 0.66 : 0.84;
+      targetWristZ = hasBlack ? 0.66 + HAND_SCREEN_DOWN_OFFSET : 0.84 + HAND_SCREEN_DOWN_OFFSET;
       wristBounceY = -0.045 * Math.exp(-recentAttack * 12);
     } else {
       let soonest = null;
@@ -1038,7 +1039,7 @@ class ArticulatedHand {
         if (info) {
           const blend = THREE.MathUtils.smoothstep(1.0 - (soonest.startTime - songTime) / 1.2, 0, 1);
           targetWristX = THREE.MathUtils.lerp(this.wristPos.x, info.x - restMap[soonest.finger], blend * 0.85);
-          targetWristZ = info.isBlack ? 0.68 : 0.85;
+          targetWristZ = info.isBlack ? 0.68 + HAND_SCREEN_DOWN_OFFSET : 0.85 + HAND_SCREEN_DOWN_OFFSET;
         }
       }
     }
