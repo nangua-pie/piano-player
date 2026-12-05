@@ -723,9 +723,20 @@ class SmokeDissipationSystem {
 
 const smokeSystem = new SmokeDissipationSystem(560);
 
+const HAND_FINGER_PRESS_REACH = 1.30;
+const HAND_FINGER_REST_REACH = 1.28;
+const HAND_MAX_FINGER_YAW = 0.50;
+const HAND_MAX_FINGER_LATERAL_REACH = 0.27;
+const HAND_LOOKAHEAD_SECONDS = 0.24;
+const HAND_MAX_WRIST_SPEED = 6.5;
+
 // ============================================================================
 // 9. 3D 关节级双手建模 & 解析式手指 IK（带琶音手腕顺滑滚奏引导）
 // ============================================================================
+function moveAngleToward(current, target, maxDelta) {
+  return current + THREE.MathUtils.clamp(target - current, -maxDelta, maxDelta);
+}
+
 class ArticulatedHand {
   constructor(handSide) {
     this.hand = handSide;
@@ -762,7 +773,7 @@ class ArticulatedHand {
     this.wristRoll = 0;
     this.fingerTargets = {};
     for (let f = 1; f <= 5; f++) {
-      this.fingerTargets[f] = new THREE.Vector3(initX + FINGER_REST_X[handSide][f], 0.34, 0.25);
+      this.fingerTargets[f] = new THREE.Vector3(initX + FINGER_REST_X[handSide][f], 0.18, this.wristPos.z - HAND_FINGER_REST_REACH);
     }
   }
 
@@ -875,7 +886,7 @@ class ArticulatedHand {
     }
   }
 
-  solveFingerIK(f, worldTarget) {
+  solveFingerIK(f, worldTarget, dt = 1 / 60) {
     const rig = this.fingers[f];
     const localTarget = this.palmGroup.worldToLocal(worldTarget.clone());
 
@@ -884,9 +895,10 @@ class ArticulatedHand {
     const dz = localTarget.z - rig.mcp[2];
 
     const fwdRaw = -dz;
-    rig.yawGroup.rotation.y = THREE.MathUtils.clamp(-Math.atan2(dx, Math.max(0.14, fwdRaw)), -1.25, 1.25);
+    const desiredYaw = THREE.MathUtils.clamp(-Math.atan2(dx, Math.max(0.24, fwdRaw)), -HAND_MAX_FINGER_YAW, HAND_MAX_FINGER_YAW);
+    rig.yawGroup.rotation.y = moveAngleToward(rig.yawGroup.rotation.y, desiredYaw, 7.5 * dt);
 
-    const horiz = Math.hypot(dx, Math.max(0.08, fwdRaw));
+    const horiz = Math.hypot(dx, Math.max(0.24, fwdRaw));
     const tipAngle = rig.tipAngle;
     const dipHoriz = horiz - rig.L3 * Math.cos(tipAngle);
     const dipY = dy - rig.L3 * Math.sin(tipAngle);
@@ -900,13 +912,56 @@ class ArticulatedHand {
     const beta = Math.acos(THREE.MathUtils.clamp((rig.L1 * rig.L1 + d * d - rig.L2 * rig.L2) / (2 * rig.L1 * d), -1, 1));
     const gamma = Math.acos(THREE.MathUtils.clamp((rig.L1 * rig.L1 + rig.L2 * rig.L2 - d * d) / (2 * rig.L1 * rig.L2), -1, 1));
 
-    const mcpAngle = THREE.MathUtils.clamp(phi + beta, -0.65, 0.72);
-    const pipAngle = THREE.MathUtils.clamp(-(Math.PI - gamma), -1.65, -0.06);
-    const dipAngle = THREE.MathUtils.clamp(tipAngle - (mcpAngle + pipAngle), -1.15, -0.10);
+    const mcpAngle = THREE.MathUtils.clamp(phi + beta, -0.50, 0.50);
+    const pipAngle = THREE.MathUtils.clamp(-(Math.PI - gamma), -1.15, -0.08);
+    const dipAngle = THREE.MathUtils.clamp(tipAngle - (mcpAngle + pipAngle), -0.65, -0.10);
 
-    rig.mcpGroup.rotation.x = mcpAngle;
-    rig.pipGroup.rotation.x = pipAngle;
-    rig.dipGroup.rotation.x = dipAngle;
+    const jointStep = 9.5 * dt;
+    rig.mcpGroup.rotation.x = moveAngleToward(rig.mcpGroup.rotation.x, mcpAngle, jointStep);
+    rig.pipGroup.rotation.x = moveAngleToward(rig.pipGroup.rotation.x, pipAngle, jointStep);
+    rig.dipGroup.rotation.x = moveAngleToward(rig.dipGroup.rotation.x, dipAngle, jointStep);
+  }
+
+  enforceFingerOrdering(dt = 1 / 60) {
+    const minGap = 0.025;
+    const orderDirection = this.hand === 'right' ? 1 : -1;
+
+    for (let pass = 0; pass < 3; pass++) {
+      this.wristGroup.updateMatrixWorld(true);
+      const tips = {};
+      for (let f = 1; f <= 5; f++) {
+        const finger = this.fingers[f];
+        const tip = finger.dipGroup.position.clone().set(0, 0, -finger.L3);
+        finger.dipGroup.localToWorld(tip);
+        tips[f] = tip;
+      }
+
+      let adjusted = false;
+      for (let f = 1; f < 5; f++) {
+        const gap = (tips[f + 1].x - tips[f].x) * orderDirection;
+        if (gap >= minGap) continue;
+
+        const correction = Math.min(7.0 * dt, (minGap - gap) * 0.48);
+        const sign = this.hand === 'right' ? 1 : -1;
+        const fingerA = this.fingers[f];
+        const fingerB = this.fingers[f + 1];
+        fingerA.yawGroup.rotation.y = THREE.MathUtils.clamp(
+          fingerA.yawGroup.rotation.y + correction * sign,
+          -HAND_MAX_FINGER_YAW,
+          HAND_MAX_FINGER_YAW
+        );
+        fingerB.yawGroup.rotation.y = THREE.MathUtils.clamp(
+          fingerB.yawGroup.rotation.y - correction * sign,
+          -HAND_MAX_FINGER_YAW,
+          HAND_MAX_FINGER_YAW
+        );
+        adjusted = true;
+      }
+
+      if (!adjusted) break;
+    }
+
+    this.wristGroup.updateMatrixWorld(true);
   }
 
   update(dt, songTime, handNotes, isPlaying) {
@@ -948,17 +1003,17 @@ class ArticulatedHand {
         recentAttack = Math.min(recentAttack, songTime - n.startTime);
       }
 
-      // 若当前正处于同一琶音组滚奏过程，纳入同组即将落下的音符重心以平滑过渡手腕
-      if (activeArpIds.size > 0) {
-        for (const n of handNotes) {
-          if (n.startTime > songTime && n.startTime - songTime < 0.30 && activeArpIds.has(n.arpGroupId)) {
-            const info = KEY_LAYOUT.get(n.midi);
-            if (info) {
-              wxWeighted += (info.x - restMap[n.finger]) * 0.55;
-              totalW += 0.55;
-              if (info.isBlack) hasBlack = true;
-            }
-          }
+      // 提前把重心移向即将落下的音符，避免手指为够键而横向穿过相邻手指。
+      for (const n of handNotes) {
+        const timeUntil = n.startTime - songTime;
+        if (timeUntil <= 0 || timeUntil >= HAND_LOOKAHEAD_SECONDS) continue;
+        const isSameArp = activeArpIds.size > 0 && activeArpIds.has(n.arpGroupId);
+        const weight = (isSameArp ? 0.85 : 0.55) * (1 - timeUntil / HAND_LOOKAHEAD_SECONDS);
+        const info = KEY_LAYOUT.get(n.midi);
+        if (info) {
+          wxWeighted += (info.x - restMap[n.finger]) * weight;
+          totalW += weight;
+          if (info.isBlack) hasBlack = true;
         }
       }
 
@@ -978,12 +1033,18 @@ class ArticulatedHand {
       }
     }
 
-    const wAlpha = 1 - Math.exp(-12 * dt);
-    this.wristPos.x = THREE.MathUtils.lerp(this.wristPos.x, targetWristX, wAlpha);
-    this.wristPos.y = THREE.MathUtils.lerp(this.wristPos.y, 0.54 + wristBounceY, wAlpha);
-    this.wristPos.z = THREE.MathUtils.lerp(this.wristPos.z, targetWristZ, wAlpha);
+    const wAlpha = 1 - Math.exp(-16 * dt);
+    const wristStep = new THREE.Vector3(
+      targetWristX - this.wristPos.x,
+      0.54 + wristBounceY - this.wristPos.y,
+      targetWristZ - this.wristPos.z
+    ).multiplyScalar(wAlpha);
+    const maxWristStep = HAND_MAX_WRIST_SPEED * dt;
+    if (wristStep.length() > maxWristStep) wristStep.setLength(maxWristStep);
+    this.wristPos.add(wristStep);
 
-    const targetRoll = THREE.MathUtils.clamp((this.wristPos.x - targetWristX) * -0.22, -0.20, 0.20);
+    const lateralError = targetWristX - this.wristPos.x;
+    const targetRoll = THREE.MathUtils.clamp(lateralError * -0.12, -0.08, 0.08);
     this.wristRoll = THREE.MathUtils.lerp(this.wristRoll, targetRoll, wAlpha);
 
     this.wristGroup.position.copy(this.wristPos);
@@ -994,8 +1055,8 @@ class ArticulatedHand {
       const act = perFingerActive[f];
       const nxt = perFingerNext[f];
       let tx = this.wristPos.x + restMap[f];
-      let ty = 0.35;
-      let tz = this.wristPos.z - 0.65;
+      let ty = 0.16;
+      let tz = this.wristPos.z - HAND_FINGER_REST_REACH;
       let speed = 13;
 
       if (act) {
@@ -1006,8 +1067,8 @@ class ArticulatedHand {
           const releaseLift = releaseGap < 0.035 ? (1 - releaseGap / 0.035) * 0.08 : 0;
           tx = info.x;
           ty = info.strikeY - 0.075 * attackRatio + releaseLift;
-          tz = info.strikeZ;
-          speed = 30;
+          tz = this.wristPos.z - HAND_FINGER_PRESS_REACH;
+          speed = 26;
         }
       } else if (nxt) {
         const info = KEY_LAYOUT.get(nxt.midi);
@@ -1018,17 +1079,26 @@ class ArticulatedHand {
           const preDip = dtNext < 0.050 ? (1 - dtNext / 0.050) * 0.14 : 0;
           tx = THREE.MathUtils.lerp(tx, info.x, prep);
           ty = THREE.MathUtils.lerp(0.35, info.strikeY + hoverOffset - preDip, prep);
-          tz = THREE.MathUtils.lerp(tz, info.strikeZ, prep);
-          speed = 20;
+          tz = THREE.MathUtils.lerp(tz, this.wristPos.z - HAND_FINGER_PRESS_REACH, prep);
+          speed = 18;
         }
       }
+
+      const naturalX = this.wristPos.x + restMap[f];
+      tx = THREE.MathUtils.clamp(
+        tx,
+        naturalX - HAND_MAX_FINGER_LATERAL_REACH,
+        naturalX + HAND_MAX_FINGER_LATERAL_REACH
+      );
 
       const fAlpha = 1 - Math.exp(-speed * dt);
       this.fingerTargets[f].x = THREE.MathUtils.lerp(this.fingerTargets[f].x, tx, fAlpha);
       this.fingerTargets[f].y = THREE.MathUtils.lerp(this.fingerTargets[f].y, ty, fAlpha);
       this.fingerTargets[f].z = THREE.MathUtils.lerp(this.fingerTargets[f].z, tz, fAlpha);
-      this.solveFingerIK(f, this.fingerTargets[f]);
+      this.solveFingerIK(f, this.fingerTargets[f], dt);
     }
+
+    this.enforceFingerOrdering(dt);
   }
 }
 
@@ -1983,3 +2053,7 @@ function animate(nowMs) {
 updateFixedOverheadCamera();
 await loadMusicXMLSource(DEMO_SCORES.twinkle);
 requestAnimationFrame(animate);
+
+if (import.meta.env.DEV) {
+  window.__pianoDebug = { leftHandRig, rightHandRig, playback, scoreState, KEY_LAYOUT };
+}

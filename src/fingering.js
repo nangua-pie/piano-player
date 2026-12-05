@@ -55,10 +55,8 @@ function assignFingerings(notes, hand) {
     slice.notes.sort((a, b) => a.midi - b.midi);
     const k = Math.min(5, slice.notes.length);
     const combos = generateFingerCombos(k, hand);
-    const matched = combos.filter(c => slice.notes.slice(0, k).every((n, i) => !n.xmlFinger || n.xmlFinger === c[i]));
-    const activeCombos = matched.length ? matched : combos;
 
-    return activeCombos.map(combo => {
+    return combos.map(combo => {
       let localCost = 0;
       let wristSum = 0;
       for (let i = 0; i < k; i++) {
@@ -66,6 +64,7 @@ function assignFingerings(notes, hand) {
         const f = combo[i];
         const keyInfo = KEY_LAYOUT.get(note.midi) || { x: 0, isBlack: false };
         wristSum += (keyInfo.x - restMap[f]);
+        if (note.xmlFinger && note.xmlFinger !== f) localCost += 1.15;
         if (keyInfo.isBlack && f === 1 && k === 1) localCost += 2.2;
         if (keyInfo.isBlack && f === 5 && k === 1) localCost += 0.7;
         if (i > 0) {
@@ -102,13 +101,20 @@ function assignFingerings(notes, hand) {
         if (slices[s].notes.length === 1 && slices[s - 1].notes.length === 1) {
           const fPrev = prev.cand.combo[0], fCurr = curr.combo[0];
           const mPrev = prev.cand.avgMidi, mCurr = curr.avgMidi;
-          if (mCurr !== mPrev && fCurr === fPrev && dt < 0.7) trans += 3.8;
-          if (mCurr !== mPrev) {
-            const pitchDir = Math.sign(mCurr - mPrev);
+          const pitchDelta = mCurr - mPrev;
+          const pitchDistance = Math.abs(pitchDelta);
+          const fingerDistance = Math.abs(fCurr - fPrev);
+
+          if (pitchDistance > 0 && fCurr === fPrev && dt < 0.7) trans += 3.8;
+          if (pitchDistance > 0) {
+            const pitchDir = Math.sign(pitchDelta);
             const fingerDiff = hand === 'right' ? (fCurr - fPrev) : (fPrev - fCurr);
-            if (Math.sign(fingerDiff) === pitchDir) trans -= 0.45;
-            else if (fCurr === 1 && pitchDir === (hand === 'right' ? 1 : -1) && (fPrev === 3 || fPrev === 4)) trans -= 0.2;
-            else trans += 1.4;
+            if (Math.sign(fingerDiff) === pitchDir) trans -= 0.35;
+            else if (fCurr === 1 && pitchDir === (hand === 'right' ? 1 : -1) && (fPrev === 3 || fPrev === 4)) trans -= 0.15;
+            else trans += 1.6;
+
+            if (pitchDistance <= 4 && fingerDistance >= 3) trans += 2.6;
+            else if (pitchDistance <= 2 && fingerDistance >= 2) trans += 1.0;
           }
         }
         const total = prev.cost + trans;
