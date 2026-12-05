@@ -56,9 +56,15 @@ function assignFingerings(notes, hand) {
     const k = Math.min(5, slice.notes.length);
     const combos = generateFingerCombos(k, hand);
 
+    const pitchSpan = slice.notes[k - 1].midi - slice.notes[0].midi;
     return combos.map(combo => {
       let localCost = 0;
       let wristSum = 0;
+      if (pitchSpan >= 7 && k > 1) {
+        if (!combo.includes(1)) localCost += 4.5;
+        if (!combo.includes(5)) localCost += 2.5;
+      }
+      if (pitchSpan >= 11 && !combo.includes(1)) localCost += 4.0;
       for (let i = 0; i < k; i++) {
         const note = slice.notes[i];
         const f = combo[i];

@@ -728,8 +728,8 @@ const HAND_FINGER_PRESS_REACH = { 1: 0.78, 2: 1.30, 3: 1.30, 4: 1.28, 5: 1.24 };
 const HAND_FINGER_REST_REACH = { 1: 0.73, 2: 1.28, 3: 1.28, 4: 1.26, 5: 1.22 };
 const HAND_MAX_FINGER_YAW = 0.50;
 const HAND_MAX_FINGER_LATERAL_REACH = 0.27;
-const HAND_LOOKAHEAD_SECONDS = 0.24;
-const HAND_MAX_WRIST_SPEED = 6.5;
+const HAND_LOOKAHEAD_SECONDS = 0.85;
+const HAND_MAX_WRIST_SPEED = 9.0;
 const HAND_SCREEN_DOWN_OFFSET = 0.13;
 const HAND_HOVER_ABOVE_KEY = 0.055;
 const HAND_PRESS_DEPTH = 0.075;
@@ -897,7 +897,7 @@ class ArticulatedHand {
     }
   }
 
-  solveFingerIK(f, worldTarget, dt = 1 / 60) {
+  solveFingerIK(f, worldTarget, dt = 1 / 60, yawLimit = HAND_MAX_FINGER_YAW, snapYaw = false) {
     const rig = this.fingers[f];
     const localTarget = this.palmGroup.worldToLocal(worldTarget.clone());
 
@@ -906,8 +906,10 @@ class ArticulatedHand {
     const dz = localTarget.z - rig.mcp[2];
 
     const fwdRaw = -dz;
-    const desiredYaw = THREE.MathUtils.clamp(-Math.atan2(dx, Math.max(0.24, fwdRaw)), -HAND_MAX_FINGER_YAW, HAND_MAX_FINGER_YAW);
-    rig.yawGroup.rotation.y = moveAngleToward(rig.yawGroup.rotation.y, desiredYaw, 7.5 * dt);
+    const desiredYaw = THREE.MathUtils.clamp(-Math.atan2(dx, Math.max(0.24, fwdRaw)), -yawLimit, yawLimit);
+    rig.yawGroup.rotation.y = snapYaw
+      ? desiredYaw
+      : moveAngleToward(rig.yawGroup.rotation.y, desiredYaw, 7.5 * dt);
 
     const horiz = Math.hypot(dx, Math.max(0.24, fwdRaw));
     const tipAngle = rig.tipAngle;
@@ -937,7 +939,7 @@ class ArticulatedHand {
     const minGap = 0.025;
     const orderDirection = this.hand === 'right' ? 1 : -1;
 
-    for (let pass = 0; pass < 3; pass++) {
+    for (let pass = 0; pass < 4; pass++) {
       this.wristGroup.updateMatrixWorld(true);
       const tips = {};
       for (let f = 1; f <= 5; f++) {
@@ -952,19 +954,19 @@ class ArticulatedHand {
         const gap = (tips[f + 1].x - tips[f].x) * orderDirection;
         if (gap >= minGap) continue;
 
-        const correction = Math.min(7.0 * dt, (minGap - gap) * 0.48);
+        const correction = Math.min(9.0 * dt, (minGap - gap) * 0.52);
         const sign = this.hand === 'right' ? 1 : -1;
         const fingerA = this.fingers[f];
         const fingerB = this.fingers[f + 1];
         fingerA.yawGroup.rotation.y = THREE.MathUtils.clamp(
           fingerA.yawGroup.rotation.y + correction * sign,
-          -HAND_MAX_FINGER_YAW,
-          HAND_MAX_FINGER_YAW
+          -fingerA.yawLimit,
+          fingerA.yawLimit
         );
         fingerB.yawGroup.rotation.y = THREE.MathUtils.clamp(
           fingerB.yawGroup.rotation.y - correction * sign,
-          -HAND_MAX_FINGER_YAW,
-          HAND_MAX_FINGER_YAW
+          -fingerB.yawLimit,
+          fingerB.yawLimit
         );
         adjusted = true;
       }
@@ -979,16 +981,33 @@ class ArticulatedHand {
     const restMap = FINGER_REST_X[this.hand];
     const activeNotes = [];
     const activeArpIds = new Set();
+    let attackNotes = [];
     const perFingerActive = {};
     const perFingerNext = {};
 
     if (isPlaying || songTime > 0.001) {
+      const soundingNotes = handNotes.filter(n => n.startTime <= songTime && songTime <= n.endTime);
+      const latestArpStart = new Map();
+      for (const n of soundingNotes) {
+        if (n.arpGroupId) {
+          latestArpStart.set(n.arpGroupId, Math.max(latestArpStart.get(n.arpGroupId) ?? -Infinity, n.startTime));
+        }
+      }
+
+      for (const n of soundingNotes) {
+        // 大跨度琶音滚奏时，较早的音继续延音，但手已经移向新音；视觉上应释放旧手指。
+        const newestSoundingStart = soundingNotes.reduce((latest, item) => Math.max(latest, item.startTime), -Infinity);
+        const releasePreviousFinger = songTime - n.startTime > 0.05
+          && newestSoundingStart - n.startTime > 0.035;
+        if (releasePreviousFinger) continue;
+
+        activeNotes.push(n);
+        if (n.arpGroupId) activeArpIds.add(n.arpGroupId);
+        if (!perFingerActive[n.finger]) perFingerActive[n.finger] = n;
+      }
+
       for (const n of handNotes) {
-        if (n.startTime <= songTime && songTime <= n.endTime) {
-          activeNotes.push(n);
-          if (n.arpGroupId) activeArpIds.add(n.arpGroupId);
-          if (!perFingerActive[n.finger]) perFingerActive[n.finger] = n;
-        } else if (n.startTime > songTime && n.startTime - songTime < 0.75) {
+        if (n.startTime > songTime && n.startTime - songTime < 0.75) {
           if (!perFingerNext[n.finger]) perFingerNext[n.finger] = n;
         }
       }
@@ -999,36 +1018,34 @@ class ArticulatedHand {
     let wristBounceY = 0;
 
     if (activeNotes.length > 0) {
-      let wxWeighted = 0;
-      let totalW = 0;
       let hasBlack = false;
       let recentAttack = 1.0;
 
       for (const n of activeNotes) {
         const info = KEY_LAYOUT.get(n.midi);
-        if (info) {
-          wxWeighted += (info.x - restMap[n.finger]);
-          totalW += 1.0;
-          if (info.isBlack) hasBlack = true;
-        }
+        if (info?.isBlack) hasBlack = true;
         recentAttack = Math.min(recentAttack, songTime - n.startTime);
       }
 
-      // 提前把重心移向即将落下的音符，避免手指为够键而横向穿过相邻手指。
-      for (const n of handNotes) {
-        const timeUntil = n.startTime - songTime;
-        if (timeUntil <= 0 || timeUntil >= HAND_LOOKAHEAD_SECONDS) continue;
-        const isSameArp = activeArpIds.size > 0 && activeArpIds.has(n.arpGroupId);
-        const weight = (isSameArp ? 0.85 : 0.55) * (1 - timeUntil / HAND_LOOKAHEAD_SECONDS);
-        const info = KEY_LAYOUT.get(n.midi);
-        if (info) {
-          wxWeighted += (info.x - restMap[n.finger]) * weight;
-          totalW += weight;
+      const newestStart = activeNotes.reduce((latest, n) => Math.max(latest, n.startTime), -Infinity);
+      attackNotes = activeNotes.filter(n => (
+        songTime - n.startTime < 0.11 && newestStart - n.startTime < 0.035
+      ));
+
+      const targetNotes = attackNotes.length ? attackNotes : activeNotes;
+      if (targetNotes.length) {
+        let targetX = 0;
+        let targetCount = 0;
+        for (const n of targetNotes) {
+          const info = KEY_LAYOUT.get(n.midi);
+          if (!info) continue;
+          targetX += info.x - this.fingers[n.finger].mcp[0];
+          targetCount++;
           if (info.isBlack) hasBlack = true;
         }
+        if (targetCount > 0) targetWristX = targetX / targetCount;
       }
 
-      targetWristX = totalW > 0 ? wxWeighted / totalW : targetWristX;
       targetWristZ = hasBlack ? 0.66 + HAND_SCREEN_DOWN_OFFSET : 0.84 + HAND_SCREEN_DOWN_OFFSET;
       wristBounceY = -0.045 * Math.exp(-recentAttack * 12);
     } else {
@@ -1038,20 +1055,24 @@ class ArticulatedHand {
         const info = KEY_LAYOUT.get(soonest.midi);
         if (info) {
           const blend = THREE.MathUtils.smoothstep(1.0 - (soonest.startTime - songTime) / 1.2, 0, 1);
-          targetWristX = THREE.MathUtils.lerp(this.wristPos.x, info.x - restMap[soonest.finger], blend * 0.85);
+          targetWristX = THREE.MathUtils.lerp(this.wristPos.x, info.x - this.fingers[soonest.finger].mcp[0], blend);
           targetWristZ = info.isBlack ? 0.68 + HAND_SCREEN_DOWN_OFFSET : 0.85 + HAND_SCREEN_DOWN_OFFSET;
         }
       }
     }
 
     const wAlpha = 1 - Math.exp(-16 * dt);
+    const horizontalSnap = attackNotes.length > 0 && Math.abs(targetWristX - this.wristPos.x) > 0.18;
     const wristStep = new THREE.Vector3(
-      targetWristX - this.wristPos.x,
+      horizontalSnap ? 0 : targetWristX - this.wristPos.x,
       0.54 + wristBounceY - this.wristPos.y,
       targetWristZ - this.wristPos.z
     ).multiplyScalar(wAlpha);
-    const maxWristStep = HAND_MAX_WRIST_SPEED * dt;
+    const wristDistance = Math.hypot(targetWristX - this.wristPos.x, targetWristZ - this.wristPos.z);
+    const maxWristSpeed = HAND_MAX_WRIST_SPEED + Math.min(25, Math.max(0, wristDistance - 0.25) * 24);
+    const maxWristStep = maxWristSpeed * dt;
     if (wristStep.length() > maxWristStep) wristStep.setLength(maxWristStep);
+    if (horizontalSnap) this.wristPos.x = targetWristX;
     this.wristPos.add(wristStep);
 
     const lateralError = targetWristX - this.wristPos.x;
@@ -1097,17 +1118,20 @@ class ArticulatedHand {
       }
 
       const naturalX = this.wristPos.x + restMap[f];
-      tx = THREE.MathUtils.clamp(
-        tx,
-        naturalX - HAND_MAX_FINGER_LATERAL_REACH,
-        naturalX + HAND_MAX_FINGER_LATERAL_REACH
-      );
+      const lateralNeed = Math.abs(tx - naturalX);
+      const yawLimit = act
+        ? (activeNotes.length > 1 ? 1.35 : 0.90)
+        : (lateralNeed > 0.32 ? 0.90 : HAND_MAX_FINGER_YAW);
+      this.fingers[f].yawLimit = yawLimit;
 
+      const isAttackNote = !!act && attackNotes.includes(act);
       const fAlpha = 1 - Math.exp(-speed * dt);
-      this.fingerTargets[f].x = THREE.MathUtils.lerp(this.fingerTargets[f].x, tx, fAlpha);
+      this.fingerTargets[f].x = isAttackNote
+        ? tx
+        : THREE.MathUtils.lerp(this.fingerTargets[f].x, tx, fAlpha);
       this.fingerTargets[f].y = THREE.MathUtils.lerp(this.fingerTargets[f].y, ty, fAlpha);
       this.fingerTargets[f].z = THREE.MathUtils.lerp(this.fingerTargets[f].z, tz, fAlpha);
-      this.solveFingerIK(f, this.fingerTargets[f], dt);
+      this.solveFingerIK(f, this.fingerTargets[f], dt, yawLimit, isAttackNote);
     }
 
     this.enforceFingerOrdering(dt);
