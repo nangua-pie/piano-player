@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#05080f" />
+  <title>MusicXML 3D 钢琴播放器 · 琶音支持强化版</title>
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+<div id="viewport">
+  <canvas id="three-canvas"></canvas>
+
+  <header id="toolbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>MusicXML 3D 钢琴</span>
+    </div>
+
+    <div class="ctrl-group">
+      <select id="demo-select" title="内置示例曲目">
+        <option value="twinkle">小星星变奏曲（C大调）</option>
+        <option value="arpeggio">梦幻琶音前奏曲（上行/下行/大琶音演示）</option>
+        <option value="ode">贝多芬《欢乐颂》</option>
+        <option value="minuet">巴赫《G大调小步舞曲》</option>
+      </select>
+      <label class="btn" for="xml-upload" title="导入 .musicxml / .xml / .mxl">📂 导入乐谱</label>
+      <input id="xml-upload" type="file" accept=".xml,.musicxml,.mxl" />
+    </div>
+
+    <div class="ctrl-group">
+      <button id="btn-play" class="primary">▶ 播放</button>
+      <button id="btn-stop">⏹ 停止</button>
+    </div>
+
+    <div class="ctrl-group seek-wrap">
+      <input id="seek-slider" type="range" min="0" max="1000" value="0" />
+      <span id="time-readout" class="mono">00:00 / 00:00</span>
+    </div>
+
+    <div class="ctrl-group">
+      <span class="mono">速度</span>
+      <input id="speed-slider" type="range" min="0.5" max="1.5" step="0.05" value="1.0" style="width:68px" />
+      <span id="speed-readout" class="mono">1.00x</span>
+    </div>
+
+    <div class="ctrl-group">
+      <button id="btn-sheet" class="active">悬浮乐谱</button>
+      <button id="btn-waterfall" class="active">音符瀑布</button>
+      <button id="btn-xray" class="active">透视手模</button>
+      <span id="audio-badge">采样加载中…</span>
+      <button id="btn-hide-toolbar" title="隐藏上方控制面板 (快捷键 H)">▲ 隐藏</button>
+    </div>
+  </header>
+
+  <button id="btn-show-toolbar" title="显示上方控制面板 (快捷键 H)">☰ 控制面板</button>
+
+  <aside id="floating-sheet">
+    <div id="sheet-meta">
+      <span id="score-title-bar">乐谱加载中...</span>
+      <span id="active-notes-info" style="color:#94a3b8;font-weight:500;">当前音符：--</span>
+    </div>
+    <div id="sheet-viewport">
+      <div id="osmd-track">
+        <div id="osmd-container"></div>
+      </div>
+    </div>
+  </aside>
+
+  <div class="hud-pill">
+    <div class="legend-item"><span class="swatch lh"></span><span>左手</span></div>
+    <div class="legend-item"><span class="swatch rh"></span><span>右手</span></div>
+    <span id="finger-hud" class="mono" style="color:#e2e8f0;">指法：--</span>
+    <span style="color:#64748b;">|</span>
+    <span style="color:#94a3b8;">按 H 显隐面板 · 点击/划动底部琴键试弹</span>
+  </div>
+</div>
+
+<div id="drop-mask">松开鼠标即可加载 MusicXML / MXL 乐谱</div>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

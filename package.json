@@ -1,0 +1,24 @@
+{
+  "name": "musicxml-3d-piano-player",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "使用 Three.js 制作的 MusicXML 查看/播放器，支持钢琴音色、底部琴键建模与手部弹奏展示",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "npm run test && npm run build"
+  },
+  "dependencies": {
+    "opensheetmusicdisplay": "3.0.0",
+    "smplr": "1.1.0",
+    "three": "0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0",
+    "vitest": "^3.2.0"
+  }
+}
