@@ -736,6 +736,13 @@ const HAND_PRESS_DEPTH = 0.075;
 // ============================================================================
 // 9. 3D 关节级双手建模 & 解析式手指 IK（带琶音手腕顺滑滚奏引导）
 // ============================================================================
+function clampFingerTargetZ(z, keyInfo) {
+  const keyBack = -WHITE_D * 0.5;
+  const keyFront = keyInfo.isBlack ? -WHITE_D * 0.5 + BLACK_D : WHITE_D * 0.5;
+  const backMargin = keyInfo.isBlack ? 0.16 : 0.12;
+  return THREE.MathUtils.clamp(z, keyBack + backMargin, keyFront - 0.10);
+}
+
 function moveAngleToward(current, target, maxDelta) {
   return current + THREE.MathUtils.clamp(target - current, -maxDelta, maxDelta);
 }
@@ -1021,7 +1028,7 @@ class ArticulatedHand {
       }
 
       targetWristX = totalW > 0 ? wxWeighted / totalW : targetWristX;
-      targetWristZ = hasBlack ? 0.54 : 0.84;
+      targetWristZ = hasBlack ? 0.66 : 0.84;
       wristBounceY = -0.045 * Math.exp(-recentAttack * 12);
     } else {
       let soonest = null;
@@ -1031,7 +1038,7 @@ class ArticulatedHand {
         if (info) {
           const blend = THREE.MathUtils.smoothstep(1.0 - (soonest.startTime - songTime) / 1.2, 0, 1);
           targetWristX = THREE.MathUtils.lerp(this.wristPos.x, info.x - restMap[soonest.finger], blend * 0.85);
-          targetWristZ = info.isBlack ? 0.60 : 0.85;
+          targetWristZ = info.isBlack ? 0.68 : 0.85;
         }
       }
     }
@@ -1070,7 +1077,7 @@ class ArticulatedHand {
           const releaseLift = releaseGap < 0.035 ? (1 - releaseGap / 0.035) * 0.04 : 0;
           tx = info.x;
           ty = info.strikeY - HAND_PRESS_DEPTH * attackRatio + releaseLift;
-          tz = this.wristPos.z - HAND_FINGER_PRESS_REACH[f];
+          tz = clampFingerTargetZ(this.wristPos.z - HAND_FINGER_PRESS_REACH[f], info);
           speed = 38;
         }
       } else if (nxt) {
@@ -1080,9 +1087,10 @@ class ArticulatedHand {
           const prep = THREE.MathUtils.smoothstep(1 - dtNext / 0.34, 0, 1);
           const hoverOffset = (f === 1 && dtNext < 0.24 && activeNotes.length > 0) ? 0.025 : HAND_HOVER_ABOVE_KEY;
           const preDip = dtNext < 0.090 ? (1 - dtNext / 0.090) * 0.105 : 0;
+          const nextTargetZ = clampFingerTargetZ(this.wristPos.z - HAND_FINGER_PRESS_REACH[f], info);
           tx = THREE.MathUtils.lerp(tx, info.x, prep);
           ty = THREE.MathUtils.lerp(ty, info.strikeY + hoverOffset - preDip, prep);
-          tz = THREE.MathUtils.lerp(tz, this.wristPos.z - HAND_FINGER_PRESS_REACH[f], prep);
+          tz = THREE.MathUtils.lerp(tz, nextTargetZ, prep);
           speed = 20;
         }
       }
