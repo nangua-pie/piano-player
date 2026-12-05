@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "使用 Three.js 制作的 MusicXML 查看/播放器，支持钢琴音色、底部琴键建模与手部弹奏展示",
+  "description": "使用 Three.js 制作的 MusicXML 查看/播放器，支持本地 Salamander 钢琴音色、底部琴键建模与手部弹奏展示",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -14,7 +14,6 @@
   },
   "dependencies": {
     "opensheetmusicdisplay": "3.0.0",
-    "smplr": "1.1.0",
     "three": "0.170.0"
   },
   "devDependencies": {
