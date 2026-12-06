@@ -730,6 +730,10 @@ const HAND_MAX_FINGER_YAW = 0.50;
 const HAND_MAX_FINGER_LATERAL_REACH = 0.27;
 const HAND_LOOKAHEAD_SECONDS = 0.85;
 const HAND_MAX_WRIST_SPEED = 9.0;
+// 起音时可快速响应，但必须经过有限速度积分，避免位置瞬移。
+const HAND_ATTACK_FINGER_SPEED = 30;
+const HAND_ATTACK_YAW_SPEED = 18;
+const HAND_ATTACK_JOINT_SPEED = 12;
 const HAND_SCREEN_DOWN_OFFSET = 0.13;
 const HAND_HOVER_ABOVE_KEY = 0.055;
 const HAND_PRESS_DEPTH = 0.075;
@@ -897,7 +901,7 @@ class ArticulatedHand {
     }
   }
 
-  solveFingerIK(f, worldTarget, dt = 1 / 60, yawLimit = HAND_MAX_FINGER_YAW, snapYaw = false) {
+  solveFingerIK(f, worldTarget, dt = 1 / 60, yawLimit = HAND_MAX_FINGER_YAW, fastAttack = false) {
     const rig = this.fingers[f];
     const localTarget = this.palmGroup.worldToLocal(worldTarget.clone());
 
@@ -907,9 +911,8 @@ class ArticulatedHand {
 
     const fwdRaw = -dz;
     const desiredYaw = THREE.MathUtils.clamp(-Math.atan2(dx, Math.max(0.24, fwdRaw)), -yawLimit, yawLimit);
-    rig.yawGroup.rotation.y = snapYaw
-      ? desiredYaw
-      : moveAngleToward(rig.yawGroup.rotation.y, desiredYaw, 7.5 * dt);
+    const yawSpeed = fastAttack ? HAND_ATTACK_YAW_SPEED : 7.5;
+    rig.yawGroup.rotation.y = moveAngleToward(rig.yawGroup.rotation.y, desiredYaw, yawSpeed * dt);
 
     const horiz = Math.hypot(dx, Math.max(0.24, fwdRaw));
     const tipAngle = rig.tipAngle;
@@ -929,7 +932,7 @@ class ArticulatedHand {
     const pipAngle = THREE.MathUtils.clamp(-(Math.PI - gamma), -1.15, -0.08);
     const dipAngle = THREE.MathUtils.clamp(tipAngle - (mcpAngle + pipAngle), -0.65, -0.10);
 
-    const jointStep = 9.5 * dt;
+    const jointStep = (fastAttack ? HAND_ATTACK_JOINT_SPEED : 9.5) * dt;
     rig.mcpGroup.rotation.x = moveAngleToward(rig.mcpGroup.rotation.x, mcpAngle, jointStep);
     rig.pipGroup.rotation.x = moveAngleToward(rig.pipGroup.rotation.x, pipAngle, jointStep);
     rig.dipGroup.rotation.x = moveAngleToward(rig.dipGroup.rotation.x, dipAngle, jointStep);
@@ -1062,17 +1065,15 @@ class ArticulatedHand {
     }
 
     const wAlpha = 1 - Math.exp(-16 * dt);
-    const horizontalSnap = attackNotes.length > 0 && Math.abs(targetWristX - this.wristPos.x) > 0.18;
     const wristStep = new THREE.Vector3(
-      horizontalSnap ? 0 : targetWristX - this.wristPos.x,
+      targetWristX - this.wristPos.x,
       0.54 + wristBounceY - this.wristPos.y,
       targetWristZ - this.wristPos.z
     ).multiplyScalar(wAlpha);
     const wristDistance = Math.hypot(targetWristX - this.wristPos.x, targetWristZ - this.wristPos.z);
-    const maxWristSpeed = HAND_MAX_WRIST_SPEED + Math.min(25, Math.max(0, wristDistance - 0.25) * 24);
+    const maxWristSpeed = HAND_MAX_WRIST_SPEED + Math.min(12, Math.max(0, wristDistance - 0.25) * 14);
     const maxWristStep = maxWristSpeed * dt;
     if (wristStep.length() > maxWristStep) wristStep.setLength(maxWristStep);
-    if (horizontalSnap) this.wristPos.x = targetWristX;
     this.wristPos.add(wristStep);
 
     const lateralError = targetWristX - this.wristPos.x;
@@ -1125,10 +1126,9 @@ class ArticulatedHand {
       this.fingers[f].yawLimit = yawLimit;
 
       const isAttackNote = !!act && attackNotes.includes(act);
-      const fAlpha = 1 - Math.exp(-speed * dt);
-      this.fingerTargets[f].x = isAttackNote
-        ? tx
-        : THREE.MathUtils.lerp(this.fingerTargets[f].x, tx, fAlpha);
+      const followSpeed = isAttackNote ? HAND_ATTACK_FINGER_SPEED : speed;
+      const fAlpha = 1 - Math.exp(-followSpeed * dt);
+      this.fingerTargets[f].x = THREE.MathUtils.lerp(this.fingerTargets[f].x, tx, fAlpha);
       this.fingerTargets[f].y = THREE.MathUtils.lerp(this.fingerTargets[f].y, ty, fAlpha);
       this.fingerTargets[f].z = THREE.MathUtils.lerp(this.fingerTargets[f].z, tz, fAlpha);
       this.solveFingerIK(f, this.fingerTargets[f], dt, yawLimit, isAttackNote);
