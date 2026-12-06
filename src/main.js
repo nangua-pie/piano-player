@@ -729,12 +729,13 @@ const HAND_FINGER_PRESS_REACH = { 1: 0.78, 2: 1.30, 3: 1.30, 4: 1.28, 5: 1.24 };
 const HAND_FINGER_REST_REACH = { 1: 0.73, 2: 1.28, 3: 1.28, 4: 1.26, 5: 1.22 };
 const HAND_MAX_FINGER_YAW = 0.50;
 const HAND_MAX_FINGER_LATERAL_REACH = 0.27;
-const HAND_LOOKAHEAD_SECONDS = 0.85;
+const HAND_PREPARE_RELEASE_SECONDS = 0.12;
 const HAND_MAX_WRIST_SPEED = 9.0;
 // 起音时可快速响应，但必须经过有限速度积分，避免位置瞬移。
 const HAND_ATTACK_FINGER_SPEED = 30;
 const HAND_ATTACK_YAW_SPEED = 18;
 const HAND_ATTACK_JOINT_SPEED = 12;
+const HAND_HORIZONTAL_SCALE = 1.5;
 const HAND_SCREEN_DOWN_OFFSET = 0.13;
 // 补偿钢琴取景上移，让手部基准位置继续贴近网页底部。
 const HAND_VIEWPORT_COMPENSATION_Z = 0.37;
@@ -779,6 +780,7 @@ class ArticulatedHand {
     });
 
     this.wristGroup = new THREE.Group();
+    this.wristGroup.scale.x = HAND_HORIZONTAL_SCALE;
     this.group.add(this.wristGroup);
     this.palmGroup = new THREE.Group();
     this.wristGroup.add(this.palmGroup);
@@ -901,7 +903,7 @@ class ArticulatedHand {
       pipGroup.add(dipGroup);
       dipGroup.add(this.createPhalanx(sp.r[2], sp.r[3], sp.L3, true));
 
-      this.fingers[f] = { ...sp, yawGroup, mcpGroup, pipGroup, dipGroup };
+      this.fingers[f] = { ...sp, yawGroup, mcpGroup, pipGroup, dipGroup, lateralOffsetX: 0, activeTargetX: null };
     }
   }
 
@@ -909,7 +911,9 @@ class ArticulatedHand {
     const rig = this.fingers[f];
     const localTarget = this.palmGroup.worldToLocal(worldTarget.clone());
 
-    const dx = localTarget.x - rig.mcp[0];
+    const mcpX = rig.mcp[0] + rig.lateralOffsetX;
+    const dx = localTarget.x - mcpX;
+    rig.yawGroup.position.x = mcpX;
     const dy = localTarget.y - rig.mcp[1];
     const dz = localTarget.z - rig.mcp[2];
 
@@ -994,6 +998,15 @@ class ArticulatedHand {
 
     if (isPlaying || songTime > 0.001) {
       const soundingNotes = handNotes.filter(n => n.startTime <= songTime && songTime <= n.endTime);
+      const newestSoundingStart = soundingNotes.reduce((latest, n) => Math.max(latest, n.startTime), -Infinity);
+      let nextOnset = Infinity;
+      for (const n of handNotes) {
+        if (n.startTime > songTime) {
+          nextOnset = Math.min(nextOnset, n.startTime);
+        }
+      }
+      const prepareForNextOnset = songTime - newestSoundingStart > 0.10
+        && nextOnset - songTime < HAND_PREPARE_RELEASE_SECONDS;
       const latestArpStart = new Map();
       for (const n of soundingNotes) {
         if (n.arpGroupId) {
@@ -1002,10 +1015,9 @@ class ArticulatedHand {
       }
 
       for (const n of soundingNotes) {
-        // 大跨度琶音滚奏时，较早的音继续延音，但手已经移向新音；视觉上应释放旧手指。
-        const newestSoundingStart = soundingNotes.reduce((latest, item) => Math.max(latest, item.startTime), -Infinity);
-        const releasePreviousFinger = songTime - n.startTime > 0.05
-          && newestSoundingStart - n.startTime > 0.035;
+        // 下一音临近时先抬手换位；大跨度琶音滚奏时也及时释放较早的延音手指。
+        const releasePreviousFinger = prepareForNextOnset
+          || (songTime - n.startTime > 0.05 && newestSoundingStart - n.startTime > 0.035);
         if (releasePreviousFinger) continue;
 
         activeNotes.push(n);
@@ -1046,7 +1058,7 @@ class ArticulatedHand {
         for (const n of targetNotes) {
           const info = KEY_LAYOUT.get(n.midi);
           if (!info) continue;
-          targetX += info.x - this.fingers[n.finger].mcp[0];
+          targetX += info.x - this.fingers[n.finger].mcp[0] * this.wristGroup.scale.x;
           targetCount++;
           if (info.isBlack) hasBlack = true;
         }
@@ -1062,7 +1074,7 @@ class ArticulatedHand {
         const info = KEY_LAYOUT.get(soonest.midi);
         if (info) {
           const blend = THREE.MathUtils.smoothstep(1.0 - (soonest.startTime - songTime) / 1.2, 0, 1);
-          targetWristX = THREE.MathUtils.lerp(this.wristPos.x, info.x - this.fingers[soonest.finger].mcp[0], blend);
+          targetWristX = THREE.MathUtils.lerp(this.wristPos.x, info.x - this.fingers[soonest.finger].mcp[0] * this.wristGroup.scale.x, blend);
           targetWristZ = info.isBlack ? 0.68 + HAND_SCREEN_DOWN_OFFSET : 0.85 + HAND_SCREEN_DOWN_OFFSET;
         }
       }
@@ -1096,9 +1108,12 @@ class ArticulatedHand {
       let tz = this.wristPos.z - HAND_FINGER_REST_REACH[f];
       let speed = 13;
 
+      const activeRig = this.fingers[f];
+      activeRig.activeTargetX = null;
       if (act) {
         const info = KEY_LAYOUT.get(act.midi);
         if (info) {
+          activeRig.activeTargetX = info.x;
           const attackRatio = THREE.MathUtils.clamp((songTime - act.startTime) / 0.040, 0, 1);
           const releaseGap = Math.max(0, act.endTime - songTime);
           const releaseLift = releaseGap < 0.035 ? (1 - releaseGap / 0.035) * 0.04 : 0;
@@ -1136,6 +1151,23 @@ class ArticulatedHand {
       this.fingerTargets[f].y = THREE.MathUtils.lerp(this.fingerTargets[f].y, ty, fAlpha);
       this.fingerTargets[f].z = THREE.MathUtils.lerp(this.fingerTargets[f].z, tz, fAlpha);
       this.solveFingerIK(f, this.fingerTargets[f], dt, yawLimit, isAttackNote);
+    }
+
+    this.wristGroup.updateMatrixWorld(true);
+    for (let f = 1; f <= 5; f++) {
+      const finger = this.fingers[f];
+      if (finger.activeTargetX === null) {
+        finger.lateralOffsetX *= 0.82;
+        continue;
+      }
+      const tip = finger.dipGroup.position.clone().set(0, 0, -finger.L3);
+      finger.dipGroup.localToWorld(tip);
+      const localCorrection = (finger.activeTargetX - tip.x) / this.wristGroup.scale.x;
+      finger.lateralOffsetX = THREE.MathUtils.clamp(
+        finger.lateralOffsetX + localCorrection * 0.35,
+        -0.40,
+        0.40
+      );
     }
 
     this.enforceFingerOrdering(dt);
