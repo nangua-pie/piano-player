@@ -1413,6 +1413,7 @@ function stylizeSVGForFrostedGlass() {
 const sheetViewport = document.getElementById('sheet-viewport');
 const osmdTrack = document.getElementById('osmd-track');
 let lastCenteredRowKey = null;
+let sheetViewportTargetHeight = 186;
 
 function getOsmdZoomVal() {
   return osmd.Zoom ?? osmd.zoom ?? 1;
@@ -1447,7 +1448,12 @@ function computeSystemRectsPx() {
     const maxH = rects.reduce((mx, r) => Math.max(mx, r.height), 120);
     const maxAllowed = Math.max(150, Math.round(window.innerHeight * 0.29));
     const idealH = Math.round(THREE.MathUtils.clamp(maxH + 30, 148, maxAllowed));
-    sheetViewport.style.height = `${idealH}px`;
+    sheetViewportTargetHeight = idealH;
+    // 切换乐谱时直接应用目标高度，避免读到的仍是过渡中的旧高度而算错居中位移。
+    sheetViewport.style.transition = 'none';
+    sheetViewport.style.height = idealH + 'px';
+    void sheetViewport.offsetHeight;
+    sheetViewport.style.transition = '';
   }
 }
 
@@ -1473,7 +1479,7 @@ function centerCurrentSheetRow(forceSnap = false) {
   const rowKey = matchedIdx >= 0 ? matchedIdx : Math.round(targetCenter / 12);
   if (forceSnap || lastCenteredRowKey === null || rowKey !== lastCenteredRowKey) {
     lastCenteredRowKey = rowKey;
-    const viewH = sheetViewport.clientHeight || 180;
+    const viewH = sheetViewportTargetHeight || sheetViewport.clientHeight || 180;
     const translateY = (viewH * 0.5) - targetCenter;
     if (forceSnap) {
       osmdTrack.style.transition = 'none';
@@ -2127,5 +2133,5 @@ await loadMusicXMLSource(DEMO_SCORES.twinkle);
 requestAnimationFrame(animate);
 
 if (import.meta.env.DEV) {
-  window.__pianoDebug = { leftHandRig, rightHandRig, playback, scoreState, KEY_LAYOUT };
+  window.__pianoDebug = { leftHandRig, rightHandRig, playback, scoreState, KEY_LAYOUT, osmd, sheetViewport, osmdTrack };
 }
