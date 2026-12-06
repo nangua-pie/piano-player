@@ -736,6 +736,8 @@ const HAND_ATTACK_FINGER_SPEED = 30;
 const HAND_ATTACK_YAW_SPEED = 18;
 const HAND_ATTACK_JOINT_SPEED = 12;
 const HAND_SCREEN_DOWN_OFFSET = 0.13;
+// 补偿钢琴取景上移，让手部基准位置继续贴近网页底部。
+const HAND_VIEWPORT_COMPENSATION_Z = 0.37;
 const HAND_HOVER_ABOVE_KEY = 0.055;
 const HAND_PRESS_DEPTH = 0.075;
 
@@ -758,6 +760,7 @@ class ArticulatedHand {
     this.hand = handSide;
     this.sign = handSide === 'right' ? 1 : -1;
     this.group = new THREE.Group();
+    this.group.position.z = HAND_VIEWPORT_COMPENSATION_Z;
 
     this.material = new THREE.MeshPhysicalMaterial({
       color: 0xf4dfd2, roughness: 0.28, metalness: 0.02, clearcoat: 0.5,
