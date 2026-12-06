@@ -214,7 +214,6 @@
 
     #floating-sheet.toolbar-hidden {
       top: 14px;
-      width: min(86vw, 1080px);
     }
 
     #floating-sheet.hidden {
