@@ -56,7 +56,8 @@ function updateFixedOverheadCamera() {
   const dist = Math.max(9.2, halfWNeeded / (tanHalfFov * camera.aspect));
   const halfHWorld = dist * tanHalfFov;
 
-  const bottomAnchorZ = 1.06;
+  // 琴键前缘为 +WHITE_D/2，留白从约 3% 提升到约 6%。
+  const bottomAnchorZ = WHITE_D * 0.5 + 0.68;
   const tiltRad = THREE.MathUtils.degToRad(7.5);
   const targetZ = bottomAnchorZ - halfHWorld * 0.96;
 
