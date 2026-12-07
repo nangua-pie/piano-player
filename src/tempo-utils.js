@@ -55,3 +55,20 @@ export function findTempoSegment(segments, seconds) {
   if (!segments.length) return null;
   return segments.find((segment) => seconds >= segment.startSec && seconds <= segment.endSec) ?? segments[segments.length - 1];
 }
+
+export function findTempoSegmentByFraction(segments, frac) {
+  if (!segments.length) return null;
+  return segments.find((segment) => frac >= segment.startFrac && frac <= segment.endFrac) ?? segments[segments.length - 1];
+}
+
+export function getArpeggioRollStep(bpm, minDurationSec, noteCount) {
+  const safeBpm = Number.isFinite(bpm) && bpm > 0 ? bpm : 100;
+  const quarterSec = 60 / safeBpm;
+  const idealStep = quarterSec * 0.075;
+  const maxRollWindow = Math.min(
+    quarterSec * 0.70,
+    Math.max(quarterSec * 0.12, (Number(minDurationSec) || quarterSec) * 0.62)
+  );
+  const spreadStep = maxRollWindow / Math.max(1, noteCount - 1);
+  return Math.max(0.008, Math.min(0.11, idealStep, spreadStep));
+}

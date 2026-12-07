@@ -21,7 +21,7 @@ import {
 } from './piano-utils.js';
 import { PianoSoundEngine } from './audio-engine.js';
 import { FINGER_REST_X, assignFingerings } from './fingering.js';
-import { buildTempoTimeline, findTempoSegment } from './tempo-utils.js';
+import { buildTempoTimeline, findTempoSegment, findTempoSegmentByFraction, getArpeggioRollStep } from './tempo-utils.js';
 import { applyExpressionMarks, dynamicVelocityFromMark } from './expression-utils.js';
 
 // ============================================================================
@@ -1685,7 +1685,7 @@ function getArpeggioDirection(arpObj) {
 }
 
 // 对倚音 (<grace/>) 和 琶音 (<arpeggiate>) 进行时值展开与错峰滚奏处理
-function applyArpeggiosAndGraceNotes(rawNotes) {
+function applyArpeggiosAndGraceNotes(rawNotes, tempoSegments = [], defaultBpm = 100) {
   // 1) 倚音错峰前奏展开
   const graceBuckets = new Map();
   for (const n of rawNotes) {
@@ -1724,9 +1724,9 @@ function applyArpeggiosAndGraceNotes(rawNotes) {
 
     const minDur = group.reduce((mn, n) => Math.min(mn, n.duration), Infinity);
     const count = group.length;
-    const maxRollWindow = Math.min(0.46, Math.max(0.06, minDur * 0.62));
-    const idealStep = 0.052; // 约 52ms 一粒音符，节奏感与手腕滚奏都非常明确
-    const step = Math.min(idealStep, maxRollWindow / Math.max(1, count - 1));
+    const groupFrac = Math.min(...group.map((note) => note.tsFrac));
+    const tempo = findTempoSegmentByFraction(tempoSegments, groupFrac);
+    const step = getArpeggioRollStep(tempo?.bpm ?? defaultBpm, minDur, count);
 
     const baseStart = group[0].startTime;
     group.forEach((n, idx) => {
@@ -1934,7 +1934,7 @@ function extractScoreTimeline(fallbackName, tempoEvents = [], performanceExpress
   }
 
   // 在排序、指法规划和瀑布流构建之前，先展开所有琶音与倚音时间轴
-  applyArpeggiosAndGraceNotes(rawNotes);
+  applyArpeggiosAndGraceNotes(rawNotes, tempoSegments, defaultBpm);
 
   rawNotes.sort((a, b) => a.startTime - b.startTime || a.midi - b.midi);
   const leftNotes = rawNotes.filter(n => n.hand === 'left');
