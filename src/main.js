@@ -21,6 +21,7 @@ import {
 } from './piano-utils.js';
 import { PianoSoundEngine } from './audio-engine.js';
 import { FINGER_REST_X, assignFingerings } from './fingering.js';
+import { buildTempoTimeline, findTempoSegment } from './tempo-utils.js';
 
 // ============================================================================
 // 5. Three.js 场景与固定俯视相机
@@ -1261,6 +1262,7 @@ const scoreState = {
   slices: [],
   systemRects: [],
   totalDuration: 0,
+  tempoSegments: [],
   title: ''
 };
 
@@ -1357,6 +1359,88 @@ function normalizeXmlString(rawStr) {
     throw new Error(`不支持的 XML 根节点 <${rootName || 'unknown'}>，请导入标准 MusicXML`);
   }
   return clean;
+}
+
+async function readMusicXmlText(source) {
+  if (typeof source === 'string') return normalizeXmlString(source);
+  if (!(source instanceof Blob)) throw new Error('无法读取乐谱源');
+
+  const buf = await source.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  if (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4B) {
+    const { default: JSZip } = await import('jszip');
+    const zip = await JSZip.loadAsync(buf);
+    let xmlPath = null;
+
+    const container = zip.file('META-INF/container.xml');
+    if (container) {
+      const containerDoc = new DOMParser().parseFromString(await container.async('string'), 'application/xml');
+      xmlPath = containerDoc.querySelector('rootfile')?.getAttribute('full-path') || null;
+    }
+    if (!xmlPath || !zip.file(xmlPath)) {
+      xmlPath = Object.keys(zip.files).find((name) => (
+        !name.startsWith('META-INF/') && /\.(xml|musicxml)$/i.test(name)
+      )) || null;
+    }
+    if (!xmlPath) throw new Error('MXL 中没有找到 MusicXML 文件');
+    return normalizeXmlString(await zip.file(xmlPath).async('string'));
+  }
+
+  return normalizeXmlString(decodeTextWithBom(buf));
+}
+
+function parseTempoEventsFromMusicXml(xmlText) {
+  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+  if (doc.querySelector('parsererror')) return [];
+  const part = doc.querySelector('part');
+  if (!part) return [];
+
+  const measures = Array.from(part.children).filter((el) => el.nodeName.toLowerCase() === 'measure');
+  const events = [];
+  let divisions = 1;
+
+  measures.forEach((measure, measureIndex) => {
+    let cursorDiv = 0;
+    for (const child of Array.from(measure.children)) {
+      const tag = child.nodeName.toLowerCase();
+      if (tag === 'attributes') {
+        const divisionText = Array.from(child.children)
+          .find((el) => el.nodeName.toLowerCase() === 'divisions')?.textContent;
+        const parsedDivisions = Number(divisionText);
+        if (Number.isFinite(parsedDivisions) && parsedDivisions > 0) divisions = parsedDivisions;
+        continue;
+      }
+
+      if (tag === 'direction' || tag === 'sound') {
+        const soundEl = tag === 'sound' ? child : child.querySelector('sound[tempo]');
+        const perMinuteText = child.querySelector('per-minute')?.textContent;
+        const bpm = Number(soundEl?.getAttribute('tempo') ?? perMinuteText);
+        if (Number.isFinite(bpm) && bpm > 0) {
+          const offsetEl = Array.from(child.children)
+            .find((el) => el.nodeName.toLowerCase() === 'offset');
+          const offsetDiv = Number(offsetEl?.textContent) || 0;
+          events.push({
+            measureIndex,
+            offsetWhole: (cursorDiv + offsetDiv) / divisions / 4,
+            bpm
+          });
+        }
+        continue;
+      }
+
+      if (tag === 'note') {
+        const isChord = !!child.querySelector(':scope > chord');
+        const isGrace = !!child.querySelector(':scope > grace');
+        const durationDiv = Number(child.querySelector(':scope > duration')?.textContent) || 0;
+        if (!isChord && !isGrace) cursorDiv += durationDiv;
+      } else if (tag === 'backup' || tag === 'forward') {
+        const durationDiv = Number(child.querySelector(':scope > duration')?.textContent) || 0;
+        cursorDiv += tag === 'backup' ? -durationDiv : durationDiv;
+      }
+    }
+  });
+
+  return events;
 }
 
 async function prepareMusicXMLInput(source) {
@@ -1574,6 +1658,7 @@ async function loadMusicXMLSource(source, fallbackName = '已加载乐谱') {
   scoreState.rightNotes = [];
   scoreState.slices = [];
   scoreState.systemRects = [];
+  scoreState.tempoSegments = [];
   scoreState.totalDuration = 0;
   playback.songTime = 0;
   playback.nextAudioIdx = 0;
@@ -1584,6 +1669,15 @@ async function loadMusicXMLSource(source, fallbackName = '已加载乐谱') {
   titleBar.textContent = '正在解析并排版乐谱…';
 
   try {
+    let tempoEvents = [];
+    try {
+      const xmlText = await readMusicXmlText(source);
+      tempoEvents = parseTempoEventsFromMusicXml(xmlText);
+    } catch (tempoErr) {
+      console.warn('速度标记解析失败，将使用 OSMD 默认速度:', tempoErr);
+    }
+    if (token !== activeLoadToken) return;
+
     const prepared = await prepareMusicXMLInput(source);
     if (token !== activeLoadToken) return;
 
@@ -1611,7 +1705,7 @@ async function loadMusicXMLSource(source, fallbackName = '已加载乐谱') {
       if (osmd.cursor.Iterator) osmd.cursor.reset();
     }
 
-    extractScoreTimeline(fallbackName);
+    extractScoreTimeline(fallbackName, tempoEvents);
 
     if (hasValidOsmdSheet() && osmd.cursor.Iterator) {
       osmd.cursor.reset();
@@ -1628,24 +1722,15 @@ async function loadMusicXMLSource(source, fallbackName = '已加载乐谱') {
   }
 }
 
-function extractScoreTimeline(fallbackName) {
+function extractScoreTimeline(fallbackName, tempoEvents = []) {
   if (!hasValidOsmdSheet()) return;
 
   const sheet = osmd.Sheet;
   const defaultBpm = sheet.DefaultStartTempoInBpm || 100;
   const measures = sheet.SourceMeasures || [];
-  const tempoSegments = [];
-  let runningSeconds = 0;
-  let currentBpm = defaultBpm;
-
-  for (const m of measures) {
-    const startFrac = m.AbsoluteTimestamp?.RealValue ?? 0;
-    const durFrac = m.Duration?.RealValue ?? 1;
-    if (m.TempoInBpm && m.TempoInBpm > 0) currentBpm = m.TempoInBpm;
-    const secPerWhole = (60 / currentBpm) * 4;
-    tempoSegments.push({ startFrac, endFrac: startFrac + durFrac, startSec: runningSeconds, secPerWhole });
-    runningSeconds += durFrac * secPerWhole;
-  }
+  const tempoTimeline = buildTempoTimeline(measures, tempoEvents, defaultBpm);
+  const tempoSegments = tempoTimeline.segments;
+  const runningSeconds = tempoTimeline.totalSeconds;
 
   const fracToSeconds = (frac) => {
     for (const seg of tempoSegments) {
@@ -1767,6 +1852,7 @@ function extractScoreTimeline(fallbackName) {
   scoreState.leftNotes = leftNotes;
   scoreState.rightNotes = rightNotes;
   scoreState.slices = cursorSlices;
+  scoreState.tempoSegments = tempoSegments;
   scoreState.totalDuration = Math.max(
     runningSeconds,
     rawNotes.reduce((mx, n) => Math.max(mx, n.endTime), 0) + 0.5
@@ -1774,7 +1860,8 @@ function extractScoreTimeline(fallbackName) {
   scoreState.title = sheet.TitleString || fallbackName;
 
   document.getElementById('score-title-bar').textContent =
-    `${scoreState.title} · ${rawNotes.length} 音符 · ${Math.round(defaultBpm)} BPM`;
+    `${scoreState.title} · ${rawNotes.length} 音符`;
+  tempoReadout.textContent = '♩=' + Math.round(tempoSegments[0]?.bpm ?? defaultBpm);
   document.getElementById('time-readout').textContent =
     `00:00 / ${formatTime(scoreState.totalDuration)}`;
 
@@ -1816,6 +1903,7 @@ btnShowToolbar.addEventListener('click', () => setToolbarHidden(false));
 const btnPlay = document.getElementById('btn-play');
 const seekSlider = document.getElementById('seek-slider');
 const timeReadout = document.getElementById('time-readout');
+const tempoReadout = document.getElementById('tempo-readout');
 const activeNotesInfo = document.getElementById('active-notes-info');
 const fingerHud = document.getElementById('finger-hud');
 
@@ -1881,6 +1969,9 @@ function updateUIProgress() {
   const ratio = scoreState.totalDuration > 0 ? playback.songTime / scoreState.totalDuration : 0;
   seekSlider.value = Math.round(ratio * 1000);
   timeReadout.textContent = `${formatTime(playback.songTime)} / ${formatTime(scoreState.totalDuration)}`;
+
+  const activeTempo = findTempoSegment(scoreState.tempoSegments, playback.songTime);
+  if (activeTempo) tempoReadout.textContent = '♩=' + Math.round(activeTempo.bpm);
 }
 
 btnPlay.addEventListener('click', () => (playback.isPlaying ? pausePlayback() : startPlayback()));

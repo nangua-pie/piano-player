@@ -236,6 +236,13 @@
       flex-shrink: 0;
     }
 
+    .sheet-meta-right {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
     #sheet-viewport {
       position: relative;
       width: 100%;

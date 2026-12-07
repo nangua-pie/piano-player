@@ -13,6 +13,7 @@
     "check": "npm run test && npm run build"
   },
   "dependencies": {
+    "jszip": "^3.10.2",
     "opensheetmusicdisplay": "3.0.0",
     "three": "0.170.0"
   },
