@@ -23,6 +23,27 @@ function generateFingerCombos(k, hand) {
   return res;
 }
 
+function enforceOverlappingFingerOrder(notes, hand) {
+  const sorted = [...notes].sort((a, b) => a.startTime - b.startTime || a.midi - b.midi);
+  const anatomicalOrder = hand === 'right' ? [1, 2, 3, 4, 5] : [5, 4, 3, 2, 1];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const current = sorted[i];
+    const sameEndingGroup = sorted.filter((note, index) => (
+      index <= i
+      && note.endTime >= current.startTime - 0.02
+      && Math.abs(note.endTime - current.endTime) <= 0.12
+    ));
+    if (sameEndingGroup.length < 2) continue;
+
+    sameEndingGroup.sort((a, b) => a.midi - b.midi);
+    const orderedFingers = sameEndingGroup
+      .map(note => note.finger)
+      .sort((a, b) => anatomicalOrder.indexOf(a) - anatomicalOrder.indexOf(b));
+    sameEndingGroup.forEach((note, index) => { note.finger = orderedFingers[index]; });
+  }
+}
+
 function assignFingerings(notes, hand) {
   if (!notes.length) return;
   const sorted = [...notes].sort((a, b) => a.startTime - b.startTime || a.midi - b.midi);
@@ -146,6 +167,8 @@ function assignFingerings(notes, hand) {
   for (let s = 0; s < slices.length; s++) {
     slices[s].notes.forEach((n, idx) => { n.finger = chosen[s][Math.min(idx, chosen[s].length - 1)]; });
   }
+
+  enforceOverlappingFingerOrder(notes, hand);
 }
 
-export { FINGER_REST_X, generateFingerCombos, assignFingerings };
+export { FINGER_REST_X, generateFingerCombos, assignFingerings, enforceOverlappingFingerOrder };

@@ -729,7 +729,9 @@ const HAND_FINGER_PRESS_REACH = { 1: 0.78, 2: 1.30, 3: 1.30, 4: 1.28, 5: 1.24 };
 const HAND_FINGER_REST_REACH = { 1: 0.73, 2: 1.28, 3: 1.28, 4: 1.26, 5: 1.22 };
 const HAND_MAX_FINGER_YAW = 0.50;
 const HAND_MAX_FINGER_LATERAL_REACH = 0.27;
-const HAND_PREPARE_RELEASE_SECONDS = 0.12;
+const HAND_CHORD_GROUP_SECONDS = 0.20;
+const HAND_CHORD_HOLD_SECONDS = 0.24;
+const HAND_CHORD_END_TOLERANCE = 0.12;
 const HAND_MAX_WRIST_SPEED = 9.0;
 // 起音时可快速响应，但必须经过有限速度积分，避免位置瞬移。
 const HAND_ATTACK_FINGER_SPEED = 30;
@@ -999,14 +1001,7 @@ class ArticulatedHand {
     if (isPlaying || songTime > 0.001) {
       const soundingNotes = handNotes.filter(n => n.startTime <= songTime && songTime <= n.endTime);
       const newestSoundingStart = soundingNotes.reduce((latest, n) => Math.max(latest, n.startTime), -Infinity);
-      let nextOnset = Infinity;
-      for (const n of handNotes) {
-        if (n.startTime > songTime) {
-          nextOnset = Math.min(nextOnset, n.startTime);
-        }
-      }
-      const prepareForNextOnset = songTime - newestSoundingStart > 0.10
-        && nextOnset - songTime < HAND_PREPARE_RELEASE_SECONDS;
+      const newestSoundingEnd = soundingNotes.reduce((latest, n) => Math.max(latest, n.endTime), -Infinity);
       const latestArpStart = new Map();
       for (const n of soundingNotes) {
         if (n.arpGroupId) {
@@ -1016,8 +1011,9 @@ class ArticulatedHand {
 
       for (const n of soundingNotes) {
         // 下一音临近时先抬手换位；大跨度琶音滚奏时也及时释放较早的延音手指。
-        const releasePreviousFinger = prepareForNextOnset
-          || (songTime - n.startTime > 0.05 && newestSoundingStart - n.startTime > 0.035);
+        const releasePreviousFinger = songTime - n.startTime > HAND_CHORD_HOLD_SECONDS
+          && newestSoundingStart - n.startTime > HAND_CHORD_GROUP_SECONDS
+          && Math.abs(newestSoundingEnd - n.endTime) > HAND_CHORD_END_TOLERANCE;
         if (releasePreviousFinger) continue;
 
         activeNotes.push(n);
@@ -1030,6 +1026,7 @@ class ArticulatedHand {
           if (!perFingerNext[n.finger]) perFingerNext[n.finger] = n;
         }
       }
+
     }
 
     let targetWristX = this.hand === 'right' ? 0.55 : -1.80;
@@ -1048,10 +1045,10 @@ class ArticulatedHand {
 
       const newestStart = activeNotes.reduce((latest, n) => Math.max(latest, n.startTime), -Infinity);
       attackNotes = activeNotes.filter(n => (
-        songTime - n.startTime < 0.11 && newestStart - n.startTime < 0.035
+        songTime - n.startTime < 0.11 && newestStart - n.startTime < HAND_CHORD_GROUP_SECONDS
       ));
 
-      const targetNotes = attackNotes.length ? attackNotes : activeNotes;
+      const targetNotes = activeNotes;
       if (targetNotes.length) {
         let targetX = 0;
         let targetCount = 0;
