@@ -1796,6 +1796,7 @@ const playback = {
   cursorSliceIdx: 0,
   showWaterfall: true,
   xrayHands: true,
+  showHands: true,
   showSheet: true,
   toolbarHidden: false
 };
@@ -1927,6 +1928,13 @@ document.getElementById('btn-xray').addEventListener('click', (e) => {
   e.currentTarget.classList.toggle('active', playback.xrayHands);
   leftHandRig.setXRay(playback.xrayHands);
   rightHandRig.setXRay(playback.xrayHands);
+});
+
+document.getElementById('btn-hands').addEventListener('click', (e) => {
+  playback.showHands = !playback.showHands;
+  e.currentTarget.classList.toggle('active', playback.showHands);
+  leftHandRig.group.visible = playback.showHands;
+  rightHandRig.group.visible = playback.showHands;
 });
 
 const dropMask = document.getElementById('drop-mask');
