@@ -22,6 +22,7 @@ import {
 import { PianoSoundEngine } from './audio-engine.js';
 import { FINGER_REST_X, assignFingerings } from './fingering.js';
 import { buildTempoTimeline, findTempoSegment } from './tempo-utils.js';
+import { applyExpressionMarks, dynamicVelocityFromMark } from './expression-utils.js';
 
 // ============================================================================
 // 5. Three.js 场景与固定俯视相机
@@ -1443,6 +1444,95 @@ function parseTempoEventsFromMusicXml(xmlText) {
   return events;
 }
 
+function parsePerformanceMarksFromMusicXml(xmlText) {
+  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+  if (doc.querySelector('parsererror')) return { dynamics: [], wedges: [], noteMarks: [] };
+  const part = doc.querySelector('part');
+  if (!part) return { dynamics: [], wedges: [], noteMarks: [] };
+
+  const stepSemitone = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  const measures = Array.from(part.children).filter((el) => el.nodeName.toLowerCase() === 'measure');
+  const dynamics = [];
+  const wedges = [];
+  const noteMarks = [];
+  let divisions = 1;
+
+  const parsePitchMidi = (noteEl) => {
+    const pitch = noteEl.querySelector(':scope > pitch');
+    if (!pitch) return null;
+    const step = pitch.querySelector('step')?.textContent?.trim().toUpperCase();
+    const octave = Number(pitch.querySelector('octave')?.textContent);
+    const alter = Number(pitch.querySelector('alter')?.textContent || 0);
+    if (!(step in stepSemitone) || !Number.isFinite(octave)) return null;
+    return (octave + 1) * 12 + stepSemitone[step] + alter;
+  };
+
+  measures.forEach((measure, measureIndex) => {
+    let cursorDiv = 0;
+    for (const child of Array.from(measure.children)) {
+      const tag = child.nodeName.toLowerCase();
+      if (tag === 'attributes') {
+        const divisionText = Array.from(child.children)
+          .find((el) => el.nodeName.toLowerCase() === 'divisions')?.textContent;
+        const parsedDivisions = Number(divisionText);
+        if (Number.isFinite(parsedDivisions) && parsedDivisions > 0) divisions = parsedDivisions;
+        continue;
+      }
+
+      if (tag === 'direction') {
+        const offsetEl = Array.from(child.children)
+          .find((el) => el.nodeName.toLowerCase() === 'offset');
+        const offsetWhole = (cursorDiv + (Number(offsetEl?.textContent) || 0)) / divisions / 4;
+        const dynamicEl = child.querySelector('dynamics');
+        const dynamicName = dynamicEl?.firstElementChild?.nodeName?.toLowerCase() || null;
+        const soundDynamics = child.querySelector('sound[dynamics]')?.getAttribute('dynamics');
+        const velocity = dynamicVelocityFromMark(dynamicName, soundDynamics);
+        if (velocity !== null) dynamics.push({ measureIndex, offsetWhole, dynamic: dynamicName, soundDynamics, velocity });
+
+        for (const wedge of child.querySelectorAll('wedge')) {
+          wedges.push({
+            measureIndex,
+            offsetWhole,
+            type: wedge.getAttribute('type') || 'stop',
+            number: wedge.getAttribute('number') || '1'
+          });
+        }
+        continue;
+      }
+
+      if (tag === 'note') {
+        const midi = parsePitchMidi(child);
+        if (midi !== null) {
+          const articulations = ['staccato', 'tenuto', 'accent']
+            .filter((name) => child.querySelector(`:scope > notations > articulations > ${name}`));
+          const slurs = Array.from(child.querySelectorAll(':scope > notations > slur')).map((slur) => ({
+            type: slur.getAttribute('type') || 'start',
+            number: slur.getAttribute('number') || '1'
+          }));
+          if (articulations.length || slurs.length) {
+            noteMarks.push({
+              measureIndex,
+              offsetWhole: cursorDiv / divisions / 4,
+              midi,
+              articulations,
+              slurs
+            });
+          }
+        }
+        const isChord = !!child.querySelector(':scope > chord');
+        const isGrace = !!child.querySelector(':scope > grace');
+        const durationDiv = Number(child.querySelector(':scope > duration')?.textContent) || 0;
+        if (!isChord && !isGrace) cursorDiv += durationDiv;
+      } else if (tag === 'backup' || tag === 'forward') {
+        const durationDiv = Number(child.querySelector(':scope > duration')?.textContent) || 0;
+        cursorDiv += tag === 'backup' ? -durationDiv : durationDiv;
+      }
+    }
+  });
+
+  return { dynamics, wedges, noteMarks };
+}
+
 async function prepareMusicXMLInput(source) {
   if (typeof source === 'string') {
     return normalizeXmlString(source);
@@ -1670,11 +1760,13 @@ async function loadMusicXMLSource(source, fallbackName = '已加载乐谱') {
 
   try {
     let tempoEvents = [];
+    let performanceExpression = { dynamics: [], wedges: [], noteMarks: [] };
     try {
       const xmlText = await readMusicXmlText(source);
       tempoEvents = parseTempoEventsFromMusicXml(xmlText);
-    } catch (tempoErr) {
-      console.warn('速度标记解析失败，将使用 OSMD 默认速度:', tempoErr);
+      performanceExpression = parsePerformanceMarksFromMusicXml(xmlText);
+    } catch (expressionErr) {
+      console.warn('速度或演奏表情解析失败，将使用默认值:', expressionErr);
     }
     if (token !== activeLoadToken) return;
 
@@ -1705,7 +1797,7 @@ async function loadMusicXMLSource(source, fallbackName = '已加载乐谱') {
       if (osmd.cursor.Iterator) osmd.cursor.reset();
     }
 
-    extractScoreTimeline(fallbackName, tempoEvents);
+    extractScoreTimeline(fallbackName, tempoEvents, performanceExpression);
 
     if (hasValidOsmdSheet() && osmd.cursor.Iterator) {
       osmd.cursor.reset();
@@ -1722,7 +1814,7 @@ async function loadMusicXMLSource(source, fallbackName = '已加载乐谱') {
   }
 }
 
-function extractScoreTimeline(fallbackName, tempoEvents = []) {
+function extractScoreTimeline(fallbackName, tempoEvents = [], performanceExpression = { dynamics: [], wedges: [], noteMarks: [] }) {
   if (!hasValidOsmdSheet()) return;
 
   const sheet = osmd.Sheet;
@@ -1785,9 +1877,11 @@ function extractScoreTimeline(fallbackName, tempoEvents = []) {
 
         const isGrace = !!(note.IsGraceNote || isVeGrace);
         let durationFrac = note.Length?.RealValue ?? 0.25;
+        let tieCount = 0;
         if (note.NoteTie) {
           if (note.NoteTie.StartNote !== note) continue;
           const tieNotes = note.NoteTie.Notes || [];
+          tieCount = tieNotes.length;
           const tieSum = tieNotes.reduce((acc, tn) => acc + (tn.Length?.RealValue || 0), 0);
           if (tieSum > 0) durationFrac = tieSum;
         }
@@ -1824,6 +1918,7 @@ function extractScoreTimeline(fallbackName, tempoEvents = []) {
           startTime: startSec,
           endTime: endSec,
           duration: endSec - startSec,
+          tieCount,
           hand,
           xmlFinger,
           finger: 3,
@@ -1844,6 +1939,9 @@ function extractScoreTimeline(fallbackName, tempoEvents = []) {
   rawNotes.sort((a, b) => a.startTime - b.startTime || a.midi - b.midi);
   const leftNotes = rawNotes.filter(n => n.hand === 'left');
   const rightNotes = rawNotes.filter(n => n.hand === 'right');
+
+  applyExpressionMarks(leftNotes, performanceExpression, measures, 'left', 76);
+  applyExpressionMarks(rightNotes, performanceExpression, measures, 'right', 92);
 
   assignFingerings(leftNotes, 'left');
   assignFingerings(rightNotes, 'right');
@@ -2086,8 +2184,10 @@ function animate(nowMs) {
       if (deltaSong > lookaheadSec * playback.speed) break;
       if (deltaSong >= -0.08 && audioCtx) {
         const when = audioCtx.currentTime + Math.max(0, deltaSong / playback.speed);
-        const dur = Math.max(0.10, n.duration / playback.speed);
-        const vel = Math.min(118, (n.hand === 'right' ? 92 : 76) + (n.velocityOffset || 0));
+        const playDuration = n.playDuration ?? n.duration;
+        const dur = Math.max(0.06, playDuration / playback.speed);
+        const baseVelocity = n.velocity ?? (n.hand === 'right' ? 92 : 76);
+        const vel = THREE.MathUtils.clamp(Math.round(baseVelocity + (n.velocityOffset || 0)), 1, 127);
         soundEngine.triggerNote(n.midi, vel, when, dur);
       }
       playback.nextAudioIdx++;
